@@ -81,8 +81,10 @@ export const LibrarianDesk: React.FC<LibrarianDeskProps> = ({
   } | null>(null);
 
   const counts = useMemo(() => {
-    const c = { all: jobs.length, active: 0, released: 0, expired: 0 };
+    const c = { all: 0, active: 0, released: 0, expired: 0 };
     for (const j of jobs) {
+      if (!j?.id) continue;
+      c.all += 1;
       const s = getEffectiveStatus(j, now);
       c[s] += 1;
     }
@@ -92,6 +94,7 @@ export const LibrarianDesk: React.FC<LibrarianDeskProps> = ({
   const filteredJobs = useMemo(() => {
     const q = pinQuery.trim().toLowerCase();
     const matched = jobs.filter((job) => {
+      if (!job?.id) return false;
       const status = getEffectiveStatus(job, now);
       if (activeTab !== 'all' && status !== activeTab) return false;
       if (!q) return true;
@@ -113,6 +116,7 @@ export const LibrarianDesk: React.FC<LibrarianDeskProps> = ({
   }, [jobs, now, activeTab, pinQuery]);
 
   const handleReleaseClick = (job: PrintJob) => {
+    if (!job?.id) return;
     onReleaseAndClear(job.id);
     setReleaseConfirmation({
       tokenLabel: job.tokenLabel,
@@ -278,6 +282,7 @@ export const LibrarianDesk: React.FC<LibrarianDeskProps> = ({
           </div>
         ) : (
           filteredJobs.map((job) => {
+            if (!job?.id) return null;
             const status = getEffectiveStatus(job, now);
             const blobUrl = getJobBlobUrl(job.id);
             const isMatch =
@@ -477,32 +482,35 @@ export const LibrarianDesk: React.FC<LibrarianDeskProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {completedLog.map((entry) => (
-                  <tr
-                    key={`${entry.id}-${entry.releasedAt}`}
-                    className="transition-colors hover:bg-slate-50/80"
-                  >
-                    <td className="py-2.5 pr-3 font-mono font-bold text-emerald-700 tabular-nums">
-                      {entry.tokenLabel}
-                    </td>
-                    <td className="py-2.5 pr-3 font-mono font-semibold text-slate-900">
-                      {entry.pin}
-                    </td>
-                    <td className="py-2.5 pr-3 font-medium text-slate-700">
-                      {entry.fileName}
-                    </td>
-                    <td className="py-2.5 pr-3 font-semibold text-emerald-700 tabular-nums">
-                      {entry.sheetsSaved} (₹{entry.rupeesSaved})
-                    </td>
-                    <td className="py-2.5 text-right text-slate-500 tabular-nums">
-                      {new Date(entry.releasedAt).toLocaleTimeString([], {
-                        hour: '2-digit',
-                        minute: '2-digit',
-                        second: '2-digit',
-                      })}
-                    </td>
-                  </tr>
-                ))}
+                {completedLog.map((entry, idx) => {
+                  if (!entry) return null;
+                  return (
+                    <tr
+                      key={`${entry.id ?? idx}-${entry.releasedAt}`}
+                      className="transition-colors hover:bg-slate-50/80"
+                    >
+                      <td className="py-2.5 pr-3 font-mono font-bold text-emerald-700 tabular-nums">
+                        {entry.tokenLabel}
+                      </td>
+                      <td className="py-2.5 pr-3 font-mono font-semibold text-slate-900">
+                        {entry.pin}
+                      </td>
+                      <td className="py-2.5 pr-3 font-medium text-slate-700">
+                        {entry.fileName}
+                      </td>
+                      <td className="py-2.5 pr-3 font-semibold text-emerald-700 tabular-nums">
+                        {entry.sheetsSaved} (₹{entry.rupeesSaved})
+                      </td>
+                      <td className="py-2.5 text-right text-slate-500 tabular-nums">
+                        {new Date(entry.releasedAt).toLocaleTimeString([], {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                          second: '2-digit',
+                        })}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

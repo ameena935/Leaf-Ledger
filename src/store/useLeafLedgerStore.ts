@@ -158,29 +158,100 @@ function createSampleJobs(now: number): PrintJob[] {
   ];
 }
 
+function generateSafeId(prefix = 'id'): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}-${crypto.randomUUID()}`;
+  }
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function normalizePersistedState(raw: unknown): PersistedState | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const candidate = raw as Partial<PersistedState>;
+  if (
+    !Array.isArray(candidate.jobs) ||
+    !Array.isArray(candidate.completedLog) ||
+    !candidate.impactStats ||
+    typeof candidate.impactStats !== 'object'
+  ) {
+    return null;
+  }
+
+  const jobs: PrintJob[] = candidate.jobs
+    .filter(
+      (j): j is PrintJob =>
+        Boolean(j) && typeof j === 'object' && typeof j.fileName === 'string'
+    )
+    .map((j, idx) => {
+      const tokenNumber =
+        typeof j.tokenNumber === 'number' && j.tokenNumber > 0
+          ? j.tokenNumber
+          : idx + 1;
+      const recommendations = Array.isArray(j.recommendations)
+        ? j.recommendations.filter(
+            (r) => r && typeof r === 'object' && typeof r.callNumber === 'string'
+          )
+        : [];
+      return {
+        ...j,
+        id:
+          typeof j.id === 'string' && j.id.trim().length > 0
+            ? j.id
+            : generateSafeId('job'),
+        tokenNumber,
+        tokenLabel:
+          typeof j.tokenLabel === 'string' && j.tokenLabel.trim().length > 0
+            ? j.tokenLabel
+            : formatTokenLabel(tokenNumber),
+        pin: typeof j.pin === 'string' && j.pin.length > 0 ? j.pin : '0000',
+        recommendations,
+      };
+    });
+
+  const completedLog: CompletedLogEntry[] = candidate.completedLog
+    .filter(
+      (c): c is CompletedLogEntry =>
+        Boolean(c) && typeof c === 'object' && typeof c.fileName === 'string'
+    )
+    .map((c, idx) => {
+      const tokenNumber =
+        typeof c.tokenNumber === 'number' && c.tokenNumber > 0
+          ? c.tokenNumber
+          : idx + 1;
+      return {
+        ...c,
+        id:
+          typeof c.id === 'string' && c.id.trim().length > 0
+            ? c.id
+            : generateSafeId('log'),
+        tokenNumber,
+        tokenLabel:
+          typeof c.tokenLabel === 'string' && c.tokenLabel.trim().length > 0
+            ? c.tokenLabel
+            : formatTokenLabel(tokenNumber),
+        pin: typeof c.pin === 'string' && c.pin.length > 0 ? c.pin : '0000',
+      };
+    });
+
+  const sheetsSaved = Number(candidate.impactStats.sheetsSaved);
+  const rupeesSaved = Number(candidate.impactStats.rupeesSaved);
+
+  return {
+    jobs,
+    completedLog,
+    impactStats: {
+      sheetsSaved: Number.isFinite(sheetsSaved) ? sheetsSaved : 0,
+      rupeesSaved: Number.isFinite(rupeesSaved) ? rupeesSaved : 0,
+    },
+  };
+}
+
 function loadInitialState(): PersistedState {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw) as PersistedState;
-      if (
-        Array.isArray(parsed.jobs) &&
-        Array.isArray(parsed.completedLog) &&
-        parsed.impactStats
-      ) {
-        // Normalize legacy entries without tokenNumber/tokenLabel if present
-        const jobs = parsed.jobs.map((j, idx) => ({
-          ...j,
-          tokenNumber: j.tokenNumber ?? idx + 1,
-          tokenLabel: j.tokenLabel ?? formatTokenLabel(j.tokenNumber ?? idx + 1),
-        }));
-        const completedLog = parsed.completedLog.map((c, idx) => ({
-          ...c,
-          tokenNumber: c.tokenNumber ?? idx + 1,
-          tokenLabel: c.tokenLabel ?? formatTokenLabel(c.tokenNumber ?? idx + 1),
-        }));
-        return { ...parsed, jobs, completedLog };
-      }
+      const parsed = normalizePersistedState(JSON.parse(raw));
+      if (parsed) return parsed;
     }
   } catch {
     // Fallback to clean sample state
@@ -250,6 +321,9 @@ export interface CreatePassInput {
 
 export function useLeafLedgerStore() {
   const [state, setState] = useState<PersistedState>(() => loadInitialState());
+  const stateRef = useRef<PersistedState>(state);
+  stateRef.current = state;
+
   const [tokenState, setTokenState] = useState<DailyTokenState>(() =>
     loadInitialTokenState()
   );
@@ -290,13 +364,9 @@ export function useLeafLedgerStore() {
     const handleStorage = (e: StorageEvent) => {
       if (e.key === STORAGE_KEY && e.newValue) {
         try {
-          const parsed = JSON.parse(e.newValue) as PersistedState;
-          if (
-            Array.isArray(parsed.jobs) &&
-            Array.isArray(parsed.completedLog) &&
-            parsed.impactStats
-          ) {
-            setState(parsed);
+          const normalized = normalizePersistedState(JSON.parse(e.newValue));
+          if (normalized) {
+            setState(normalized);
           }
         } catch {
           // Ignore malformed storage payload
@@ -341,7 +411,7 @@ export function useLeafLedgerStore() {
   const createPrintPass = useCallback(
     (input: CreatePassInput): PrintJob => {
       const createdAt = Date.now();
-      const id = `job-${createdAt}-${Math.random().toString(36).slice(2, 7)}`;
+      const id = generateSafeId('job');
 
       // Daily auto-reset token logic
       const currentStored = loadInitialTokenState();
@@ -358,37 +428,40 @@ export function useLeafLedgerStore() {
       setTokenState(nextTokenState);
       persistTokenState(nextTokenState);
 
-      let createdJob!: PrintJob;
+      const pin = generateUniquePin(stateRef.current.jobs);
+      const createdJob: PrintJob = {
+        id,
+        tokenNumber: nextTokenNumber,
+        tokenLabel: nextTokenLabel,
+        pin,
+        fileName: input.fileName,
+        studentLabel: input.studentLabel.trim() || 'Walk-in Student',
+        category: input.category,
+        originalPages: input.originalPages,
+        selectedPages: input.selectedPages,
+        blankSkippedCount: input.blankSkippedCount,
+        finalSheets: input.finalSheets,
+        sheetsSaved: input.sheetsSaved,
+        rupeesSaved: input.rupeesSaved,
+        isTwoUp: input.isTwoUp,
+        skipBlankPages: input.skipBlankPages,
+        fairUseNoticeApplied: input.fairUseNoticeApplied,
+        status: 'active',
+        createdAt,
+        expiresAt: createdAt + PASS_TTL_MS,
+        cleared: false,
+        hasInMemoryFile: true,
+        recommendations: Array.isArray(input.recommendations)
+          ? input.recommendations
+          : [],
+      };
+
+      blobRegistryRef.current.set(id, input.blobUrl);
 
       setState((prev) => {
-        const pin = generateUniquePin(prev.jobs);
-        createdJob = {
-          id,
-          tokenNumber: nextTokenNumber,
-          tokenLabel: nextTokenLabel,
-          pin,
-          fileName: input.fileName,
-          studentLabel: input.studentLabel.trim() || 'Walk-in Student',
-          category: input.category,
-          originalPages: input.originalPages,
-          selectedPages: input.selectedPages,
-          blankSkippedCount: input.blankSkippedCount,
-          finalSheets: input.finalSheets,
-          sheetsSaved: input.sheetsSaved,
-          rupeesSaved: input.rupeesSaved,
-          isTwoUp: input.isTwoUp,
-          skipBlankPages: input.skipBlankPages,
-          fairUseNoticeApplied: input.fairUseNoticeApplied,
-          status: 'active',
-          createdAt,
-          expiresAt: createdAt + PASS_TTL_MS,
-          cleared: false,
-          hasInMemoryFile: true,
-          recommendations: input.recommendations,
-        };
-
-        blobRegistryRef.current.set(id, input.blobUrl);
-
+        if (prev.jobs.some((j) => j.id === id)) {
+          return prev;
+        }
         const next: PersistedState = {
           ...prev,
           jobs: [createdJob, ...prev.jobs],
@@ -404,12 +477,13 @@ export function useLeafLedgerStore() {
 
   const releaseAndClearJob = useCallback(
     (jobId: string) => {
+      if (!jobId) return;
       const releasedAt = Date.now();
 
       setState((prev) => {
-        const target = prev.jobs.find((j) => j.id === jobId);
-        // Guard against double-counting if already released
-        if (!target || target.status === 'released') {
+        const target = prev.jobs.find((j) => j?.id === jobId);
+        // Guard against missing target or double-counting if already released
+        if (!target || !target.id || target.status === 'released') {
           return prev;
         }
 
@@ -461,6 +535,7 @@ export function useLeafLedgerStore() {
 
   const removeJob = useCallback(
     (jobId: string) => {
+      if (!jobId) return;
       const existingUrl = blobRegistryRef.current.get(jobId);
       if (existingUrl) {
         URL.revokeObjectURL(existingUrl);
@@ -470,7 +545,7 @@ export function useLeafLedgerStore() {
       setState((prev) => {
         const next: PersistedState = {
           ...prev,
-          jobs: prev.jobs.filter((j) => j.id !== jobId),
+          jobs: prev.jobs.filter((j) => j?.id && j.id !== jobId),
         };
         persistState(next);
         return next;

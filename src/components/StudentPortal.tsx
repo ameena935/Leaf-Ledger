@@ -72,10 +72,18 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     null
   );
 
-  const activePass = useMemo(
-    () => jobs.find((j) => j.id === activePassId) ?? null,
-    [jobs, activePassId]
-  );
+  const activePass = useMemo(() => {
+    if (!activePassId) return null;
+    return jobs.find((j) => Boolean(j?.id) && j.id === activePassId) ?? null;
+  }, [jobs, activePassId]);
+
+  // Clear stale activePassId if the referenced job is removed or queue is reset
+  useEffect(() => {
+    if (activePassId && !activePass) {
+      setActivePassId(null);
+      setJustCreatedPassId(null);
+    }
+  }, [activePassId, activePass]);
 
   useEffect(() => {
     if (
@@ -240,8 +248,10 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
         recommendations,
       });
 
-      setActivePassId(created.id);
-      setJustCreatedPassId(created.id);
+      if (created?.id) {
+        setActivePassId(created.id);
+        setJustCreatedPassId(created.id);
+      }
     } catch (err) {
       setDocError(
         err instanceof Error ? err.message : 'Failed to compile print pass.'
@@ -254,7 +264,9 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   const activePassStatus = activePass
     ? getEffectiveStatus(activePass, now)
     : null;
-  const activePassBlobUrl = activePass ? getJobBlobUrl(activePass.id) : undefined;
+  const activePassBlobUrl = activePass?.id
+    ? getJobBlobUrl(activePass.id)
+    : undefined;
 
   return (
     <section className="flex flex-col gap-5">
@@ -777,9 +789,9 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                 PVPSIT Library Shelf Recommendations
               </div>
               <div className="mt-2.5 grid grid-cols-1 gap-3 sm:grid-cols-2">
-                {activePass.recommendations.map((rec) => (
+                {(activePass.recommendations ?? []).map((rec, idx) => (
                   <div
-                    key={rec.callNumber}
+                    key={`${rec.callNumber}-${idx}`}
                     className="rounded-xl border border-slate-200/90 bg-slate-50/70 p-3.5 transition-colors hover:bg-slate-50"
                   >
                     <div className="text-xs font-semibold text-slate-900">
